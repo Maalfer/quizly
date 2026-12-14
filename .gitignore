@@ -35,3 +35,6 @@ Thumbs.db
 .idea/
 .vscode/
 *.swp
+
+# Overrides locales de docker-compose (puertos, volúmenes de este servidor)
+docker-compose.override.yml

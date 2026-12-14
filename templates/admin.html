@@ -8,8 +8,8 @@
 <link rel="manifest" href="/manifest.webmanifest">
 <title>Panel · Quizly</title>
 <link rel="icon" type="image/png" href="/static/logo_120.png">
-<link rel="stylesheet" href="/static/style.css?v=20">
-<script src="/static/quizly.js?v=20" defer></script>
+<link rel="stylesheet" href="/static/style.css?v=22">
+<script src="/static/quizly.js?v=22" defer></script>
 </head>
 <body>
 <a class="skip-link" href="#main">Saltar al contenido</a>
@@ -265,7 +265,7 @@ function renderBuilder(){
       h+='</div>';
     }
     h+='<div class="field"><span class="field-label">💡 Explicación al revelar (opcional)</span><input maxlength="300" value="'+Q.esc(q.explain||'')+'" placeholder="Por qué es la respuesta correcta…" oninput="questions['+i+'].explain=this.value"></div>';
-    h+='<div class="field"><span class="field-label">⏱ Tiempo (segundos)</span><input type="number" value="'+Q.esc(q.time)+'" min="5" max="120" style="max-width:140px" oninput="questions['+i+'].time=parseInt(this.value)||20"></div>';
+    h+='<div class="field"><span class="field-label">⏱ Tiempo base (se añaden {{ answer_extra }} s)</span><input type="number" value="'+Q.esc(q.time)+'" min="5" max="120" style="max-width:140px" oninput="questions['+i+'].time=parseInt(this.value)||20"></div>';
     div.innerHTML=h; b.appendChild(div);
   });
   setupDnD();

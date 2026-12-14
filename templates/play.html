@@ -8,8 +8,8 @@
 <link rel="manifest" href="/manifest.webmanifest">
 <title>Jugar · Quizly</title>
 <link rel="icon" type="image/png" href="/static/logo_120.png">
-<link rel="stylesheet" href="/static/style.css?v=20">
-<script src="/static/quizly.js?v=20" defer></script>
+<link rel="stylesheet" href="/static/style.css?v=22">
+<script src="/static/quizly.js?v=22" defer></script>
 </head>
 <body>
 <div class="wrap" style="min-height:100vh">
@@ -137,7 +137,7 @@ function renderQuestion(m){
   } else if(m.qtype==='multi'){
     area.className='answers';
     area.innerHTML=m.options.map((o,i)=>'<button class="ans a'+(i%8)+'" data-i="'+i+'" onclick="toggleMulti('+i+')"><span class="sym">'+Q.sym(i)+'</span>'+Q.esc(o)+'</button>').join('')+
-      '<button class="btn green" style="grid-column:1/-1;margin-top:4px" onclick="sendMulti()">Enviar respuesta</button>';
+      '<button class="btn green" id="multiBtn" style="grid-column:1/-1;margin-top:4px" onclick="sendMulti()">Enviar respuesta</button>';
   } else if(m.qtype==='numeric'){
     area.className='numeric-box';
     const mid=Math.round((Number(m.min)+Number(m.max))/2);
@@ -186,31 +186,34 @@ function renderQuestion(m){
   runTimer(m.time); Q.sfx.tick();
 }
 
-function lock(){ answered=true; document.getElementById('powerup').style.display='none';
-  document.querySelectorAll('#area .ans,#area input,#area button').forEach(e=>e.disabled=true);
-  document.querySelectorAll('#area .chip-d').forEach(e=>e.setAttribute('draggable','false')); }
+const EDITABLE_TYPES=['choice','truefalse','multi','order','fill','numeric','match','cloze','classify'];
+function canEdit(){ return EDITABLE_TYPES.indexOf(curType)>=0; }
+function markEditable(){ answered=true; document.getElementById('powerup').style.display='none';
+  document.querySelectorAll('#area .ans').forEach(a=>a.classList.remove('dim')); }
 function useBoost(){ if(answered||boostArmed)return; send({action:'boost'}); sessionStorage.setItem('boostUsed_'+CODE,'1'); }
 
-function answerChoice(i){ if(answered)return; Q.sfx.select(); myAnswer=i;
-  document.querySelectorAll('#area .ans').forEach((a,k)=>{ if(k===i)a.classList.add('sel'); else a.classList.add('dim'); });
-  lock(); send({action:'answer',value:i}); }
-function toggleMulti(i){ if(answered)return; const btn=document.querySelector('#area .ans[data-i="'+i+'"]'); const k=multiSel.indexOf(i);
+function answerChoice(i){ if(answered && !canEdit())return; Q.sfx.select(); myAnswer=i;
+  document.querySelectorAll('#area .ans').forEach((a,k)=>{ a.classList.toggle('sel',k===i); a.classList.remove('dim'); });
+  markEditable(); send({action:'answer',value:i}); }
+function toggleMulti(i){ if(answered && !canEdit())return; const btn=document.querySelector('#area .ans[data-i="'+i+'"]'); const k=multiSel.indexOf(i);
   if(k>=0){multiSel.splice(k,1);btn.classList.remove('sel');}else{multiSel.push(i);btn.classList.add('sel');} Q.sfx.select(); }
-function sendMulti(){ if(answered)return; myAnswer=multiSel.slice(); lock(); send({action:'answer',value:multiSel}); }
+function sendMulti(){ if(answered && !canEdit())return; if(!multiSel.length)return; myAnswer=multiSel.slice();
+  markEditable(); const b=document.getElementById('multiBtn'); if(b)b.textContent='✏️ Actualizar selección';
+  send({action:'answer',value:multiSel}); }
 function syncNumFromRange(v){ document.getElementById('numVal').value=v; }
 function syncNumFromText(v){ const r=document.getElementById('numRange'); const n=parseFloat(v);
   if(!isNaN(n) && n>=+r.min && n<=+r.max) r.value=n; }
 // fill y numeric se pueden editar y reenviar mientras dure la pregunta: no se
 // bloquea el campo; el servidor revierte la puntuación anterior y recalcula.
-function markSent(btnId){ sentOnce=true; document.getElementById('powerup').style.display='none';
+function markSent(btnId){ sentOnce=true; answered=true; document.getElementById('powerup').style.display='none';
   const b=document.getElementById(btnId); if(b)b.textContent='✏️ Actualizar respuesta'; }
-function sendNumeric(){ if(answered)return; const v=parseFloat(document.getElementById('numVal').value); if(isNaN(v)||(sentOnce&&v===myAnswer))return;
+function sendNumeric(){ if(answered && !canEdit())return; const v=parseFloat(document.getElementById('numVal').value); if(isNaN(v)||(sentOnce&&v===myAnswer))return;
   myAnswer=v; markSent('numBtn'); send({action:'answer',value:v}); }
-function sendFill(){ if(answered)return; const v=document.getElementById('fillInput').value.trim(); if(!v||(sentOnce&&v===myAnswer))return;
+function sendFill(){ if(answered && !canEdit())return; const v=document.getElementById('fillInput').value.trim(); if(!v||(sentOnce&&v===myAnswer))return;
   myAnswer=v; markSent('fillBtn'); send({action:'answer',value:v}); }
-function sendOrder(){ if(answered)return; myAnswer=orderArr.slice(); lock(); send({action:'answer',value:orderArr}); }
+function sendOrder(){ if(answered && !canEdit())return; myAnswer=orderArr.slice(); markEditable(); send({action:'answer',value:orderArr}); }
 
-function moveOrder(i,d){ if(answered)return; const j=i+d; if(j<0||j>=orderArr.length)return;
+function moveOrder(i,d){ if(answered && !canEdit())return; const j=i+d; if(j<0||j>=orderArr.length)return;
   const t=orderArr[i]; orderArr[i]=orderArr[j]; orderArr[j]=t; Q.sfx.select(); renderOrder(); }
 function renderOrder(){ const ul=document.getElementById('orderList');
   ul.innerHTML=orderArr.map((it,i)=>'<li class="order-item" draggable="true" data-i="'+i+'"><span class="ord-n">'+(i+1)+'</span>'+Q.esc(it)+
@@ -220,7 +223,7 @@ function renderOrder(){ const ul=document.getElementById('orderList');
     li.addEventListener('dragstart',()=>{di=+li.dataset.i;li.classList.add('dragging');});
     li.addEventListener('dragend',()=>{di=null;li.classList.remove('dragging');});
     li.addEventListener('dragover',e=>e.preventDefault());
-    li.addEventListener('drop',e=>{e.preventDefault();if(answered)return;const to=+li.dataset.i;if(di===null||di===to)return;const m=orderArr.splice(di,1)[0];orderArr.splice(to,0,m);renderOrder();});
+    li.addEventListener('drop',e=>{e.preventDefault();if(answered && !canEdit())return;const to=+li.dataset.i;if(di===null||di===to)return;const m=orderArr.splice(di,1)[0];orderArr.splice(to,0,m);renderOrder();});
   });
 }
 
@@ -238,20 +241,20 @@ function dndInit(texts,nSlots,multi){
   });
   const bank=document.getElementById('dndBank');
   bank.addEventListener('dragover',e=>e.preventDefault());
-  bank.addEventListener('drop',e=>{e.preventDefault();if(dnd.drag>=0&&!answered){dnd.place[dnd.drag]=-1;dnd.drag=-1;dndRender();}});
+  bank.addEventListener('drop',e=>{e.preventDefault();if(dnd.drag>=0&&(!answered||canEdit())){dnd.place[dnd.drag]=-1;dnd.drag=-1;dndRender();}});
   dndRender();
 }
 function dndPlace(k,s){
-  if(answered||!dnd||k<0)return;
+  if((answered&&!canEdit())||!dnd||k<0)return;
   if(!dnd.multi){ const o=dnd.place.indexOf(s); if(o>=0&&o!==k)dnd.place[o]=-1; }
   dnd.place[k]=s; dnd.sel=-1; dnd.drag=-1; Q.sfx.select(); dndRender();
 }
 function dndChip(k){
   const c=document.createElement('span'); c.className='chip-d'+(dnd.sel===k?' sel':''); c.textContent=dnd.texts[k];
-  c.setAttribute('draggable',answered?'false':'true'); c.dataset.k=k;
+  c.setAttribute('draggable',(answered&&!canEdit())?'false':'true'); c.dataset.k=k;
   c.addEventListener('dragstart',e=>{dnd.drag=k;c.classList.add('dragging');try{e.dataTransfer.setData('text/plain',String(k));}catch(_){}} );
   c.addEventListener('dragend',()=>c.classList.remove('dragging'));
-  c.addEventListener('click',e=>{ e.stopPropagation(); if(answered)return;
+  c.addEventListener('click',e=>{ e.stopPropagation(); if(answered&&!canEdit())return;
     if(dnd.place[k]>=0){ dnd.place[k]=-1; dnd.sel=-1; } else dnd.sel=(dnd.sel===k?-1:k);
     Q.sfx.select(); dndRender(); });
   return c;
@@ -267,11 +270,11 @@ function dndRender(){
   });
 }
 function sendDnd(){
-  if(answered||!dnd)return;
+  if((answered&&!canEdit())||!dnd)return;
   let val;
   if(curType==='classify'){ val=[]; dnd.texts.forEach((t,k)=>{ if(dnd.place[k]>=0) val.push([t,dnd.place[k]]); }); }
   else { val=[]; for(let s=0;s<dnd.n;s++){ const k=dnd.place.indexOf(s); val.push(k>=0?dnd.texts[k]:''); } }
-  myAnswer=val; lock(); send({action:'answer',value:val});
+  myAnswer=val; markEditable(); send({action:'answer',value:val});
 }
 
 function reviewHtml(q,correct,mine){

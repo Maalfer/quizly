@@ -54,6 +54,11 @@ DB_CONFIG = {
 }
 UPLOAD_DIR = os.path.join(BASE_DIR, "static", "uploads")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
+# Las fotos de perfil son temporales: viven aparte para poder borrarlas sin
+# riesgo de tocar otros ficheros de /static/uploads.
+AVATAR_DIR = os.path.join(UPLOAD_DIR, "avatars")
+os.makedirs(AVATAR_DIR, exist_ok=True)
+AVATAR_MAX_AGE = 3 * 3600  # red de seguridad: ninguna foto sobrevive más de 3 h
 SECRET_KEY = os.environ.get("QUIZLY_SECRET", "")
 if not SECRET_KEY:
     # Fallback seguro: si no hay clave configurada, generamos una aleatoria.
@@ -302,7 +307,7 @@ def clean_name(name: str) -> str:
     return name
 
 
-_AVATAR_UPLOAD_RE = re.compile(r"^/static/uploads/[0-9a-f]{20}\.(png|jpg|webp|gif)$")
+_AVATAR_UPLOAD_RE = re.compile(r"^/static/uploads/avatars/[0-9a-f]{20}\.(png|jpg|webp|gif)$")
 
 # Mapa URL -> IP que subió el fichero en /upload/avatar. Sirve para que
 # cleanup_uploaded_avatars solo borre ficheros cuya IP de subida coincide
@@ -371,7 +376,9 @@ class Player:
         self.last_points = 0
         self.answered = False
         self.last_frac = None     # fracción de acierto de la última pregunta (None = sin responder)
+        self.last_answer = None   # última respuesta enviada (para descontarla al editar)
         self._snap = None         # estado previo a puntuar (para poder editar la respuesta)
+        self.correct_at = None    # instante del primer acierto (el bonus no penaliza ediciones)
         self.boost = False        # power-up x2 armado para la pregunta actual
         self.boost_used = False
         self.ws: Optional[WebSocket] = None
@@ -403,7 +410,6 @@ class Room:
         self.q_started_at = 0.0
         self.lock = asyncio.Lock()
         self.timer_task: Optional[asyncio.Task] = None
-        self.grace_task: Optional[asyncio.Task] = None
         self.host_last: Dict[str, dict] = {}   # último host_question / host_reveal / host_end (resync del host)
         # opciones
         self.teams_on = False
@@ -680,10 +686,26 @@ def _as_number(v, default):
         return default
 
 
+# Margen de tiempo extra que se suma al configurado en cada pregunta. El
+# temporizador de los alumnos iba demasiado justo, sobre todo en preguntas de
+# escribir u ordenar. Se puede ajustar con QUIZLY_ANSWER_EXTRA (0 lo desactiva)
+# sin tocar los quizzes ya guardados.
+ANSWER_TIME_EXTRA = int(os.environ.get("QUIZLY_ANSWER_EXTRA", "10"))
+
+
+def question_time_limit(q: dict) -> int:
+    """Tiempo efectivo de la pregunta: el guardado + margen, acotado."""
+    try:
+        base = int(q.get("time", 20))
+    except (TypeError, ValueError):
+        base = 20
+    return max(5, min(base + ANSWER_TIME_EXTRA, 300))
+
+
 def player_question_payload(room: Room, q: dict) -> dict:
     total = len(room.quiz["questions"])
     p = {"type": "question", "index": room.q_index + 1, "total": total,
-         "qtype": q["type"], "text": q["text"], "time": int(q.get("time", 20)),
+         "qtype": q["type"], "text": q["text"], "time": question_time_limit(q),
          # Defensa en profundidad: aunque _parse_quiz() ya sanea el campo al
          # guardar, quizzes legacy en la BD o un POST a la API v1 que evite el
          # parser podrían llevar URLs externas. clean_image() las descarta.
@@ -726,11 +748,13 @@ async def start_question(room: Room):
         return
     room.state = "question"
     room.q_started_at = time.time()
-    tlimit = int(q.get("time", 20))
+    tlimit = question_time_limit(q)
     for p in room.players.values():
         p.answered = False
         p.last_points = 0
         p.last_frac = None
+        p.last_answer = None
+        p.correct_at = None
         p._snap = None
     if len(room.stats) <= room.q_index:
         room.stats.append({"text": q["text"], "type": q["type"], "answered": 0, "correct": 0,
@@ -753,8 +777,6 @@ async def start_question(room: Room):
     hq["players_total"] = len(room.players)
     await room.send_host(hq)
 
-    if room.grace_task and not room.grace_task.done():
-        room.grace_task.cancel()
     if room.timer_task and not room.timer_task.done():
         room.timer_task.cancel()
     room.timer_task = asyncio.create_task(question_timer(room, room.q_index, tlimit))
@@ -792,8 +814,6 @@ async def reveal_question(room: Room):
     q = room.current_question
     if q is None:
         return
-    if room.grace_task and not room.grace_task.done() and room.grace_task is not asyncio.current_task():
-        room.grace_task.cancel()
     room.state = "reveal"
     full = room.scoreboard()
     rank_by = {x["name"]: i + 1 for i, x in enumerate(full)}
@@ -830,22 +850,11 @@ async def _safe_send(p: Player, payload: dict):
             p.ws = None
 
 
-# Tipos en los que el alumno puede corregir su respuesta mientras dura la pregunta.
-EDITABLE_TYPES = ("fill", "numeric")
-# Con todos respondidos, estas preguntas esperan unos segundos por si alguien edita.
-EDIT_GRACE_SECONDS = 6
-
-
-async def _grace_reveal(room: Room, q_index: int):
-    try:
-        await asyncio.sleep(EDIT_GRACE_SECONDS)
-        async with room.lock:
-            if room.state == "question" and room.q_index == q_index:
-                if room.timer_task and not room.timer_task.done():
-                    room.timer_task.cancel()
-                await reveal_question(room)
-    except asyncio.CancelledError:
-        pass
+# Tipos en los que el alumno puede corregir su respuesta mientras dura la
+# pregunta. Ahora todos: el servidor revierte la puntuación y el desglose de
+# la respuesta anterior antes de aplicar la nueva.
+EDITABLE_TYPES = ("fill", "numeric", "choice", "truefalse", "multi", "order",
+                  "match", "cloze", "classify")
 
 
 async def submit_answer(room: Room, player: Player, answer):
@@ -865,6 +874,7 @@ async def submit_answer(room: Room, player: Player, answer):
         answer = answer[:MAX_ANSWER_LEN]
     st = room.stats[room.q_index]
     edited = player.answered
+    prev_answer = player.last_answer
     if edited and player._snap is not None:
         # Deshace el efecto de la respuesta anterior antes de puntuar la nueva.
         snap = player._snap
@@ -878,6 +888,14 @@ async def submit_answer(room: Room, player: Player, answer):
     frac = grade(q, answer)
     player.last_frac = frac
     if q["type"] in ("choice", "truefalse") and answer is not None:
+        # Descuenta del desglose la opción marcada en el envío anterior.
+        if edited and prev_answer is not None:
+            prev_key = str(prev_answer)
+            prev_val = st["dist"].get(prev_key, 0) - 1
+            if prev_val > 0:
+                st["dist"][prev_key] = prev_val
+            else:
+                st["dist"].pop(prev_key, None)
         key = str(answer)
         st["dist"][key] = st["dist"].get(key, 0) + 1
     elif q["type"] == "multi" and isinstance(answer, list):
@@ -888,18 +906,42 @@ async def submit_answer(room: Room, player: Player, answer):
         # profesor (host.html renderReveal -> dist[i]). Antes de este fix
         # `dist` nunca se rellenaba para "multi" y el profesor siempre veía
         # 0 respuestas por opción pese a que sí se habían contado.
+        if edited and isinstance(prev_answer, (list, tuple)):
+            for a in prev_answer:
+                try:
+                    prev_key = str(int(a))
+                except (TypeError, ValueError):
+                    continue
+                prev_val = st["dist"].get(prev_key, 0) - 1
+                if prev_val > 0:
+                    st["dist"][prev_key] = prev_val
+                else:
+                    st["dist"].pop(prev_key, None)
         for a in answer:
             try:
                 key = str(int(a))
             except (TypeError, ValueError):
                 continue
             st["dist"][key] = st["dist"].get(key, 0) + 1
+    player.last_answer = list(answer) if isinstance(answer, list) else answer
     if frac >= 0.999:
         st["correct"] += 1
 
     if frac > 0:
-        elapsed = time.time() - room.q_started_at
-        tlimit = max(1, int(q.get("time", 20)))
+        now = time.time()
+        if frac >= 0.999:
+            # El bonus de velocidad se fija en el primer acierto: si el alumno
+            # corrige después una respuesta que ya era correcta (una tilde, una
+            # mayúscula...), no pierde puntos por tardar en editarla.
+            if player.correct_at is None:
+                player.correct_at = now
+            elapsed = player.correct_at - room.q_started_at
+        else:
+            # Si se cambia a una respuesta incorrecta, se pierde el ancla: un
+            # acierto posterior se puntúa con el tiempo real de ese acierto.
+            player.correct_at = None
+            elapsed = now - room.q_started_at
+        tlimit = max(1, question_time_limit(q))
         speed = max(0.0, 1.0 - (elapsed / tlimit))
         points = int((BASE_POINTS + SPEED_BONUS * speed) * frac)
         if frac >= 0.999:
@@ -921,16 +963,9 @@ async def submit_answer(room: Room, player: Player, answer):
                               "edited": edited, "editable": editable})
     answered = sum(1 for p in room.players.values() if p.answered)
     await room.send_host({"type": "progress", "answered": answered, "total": len(room.players)})
-    if room.grace_task and not room.grace_task.done():
-        room.grace_task.cancel()
-    if answered >= len(room.players) and len(room.players) > 0:
-        if editable:
-            # Da margen para corregir antes de cerrar la pregunta.
-            room.grace_task = asyncio.create_task(_grace_reveal(room, room.q_index))
-        else:
-            if room.timer_task and not room.timer_task.done():
-                room.timer_task.cancel()
-            await reveal_question(room)
+    # No se revela al instante cuando todos han respondido: se mantiene el
+    # tiempo completo para que cualquiera pueda corregir su respuesta. El
+    # profesor puede cerrar antes con el botón "Revelar ya" del host.
 
 
 def csv_safe(value) -> str:
@@ -995,10 +1030,45 @@ def cleanup_uploaded_avatars(room: Room):
         if not owner_ip or owner_ip not in room.player_ips:
             continue
         fname = avatar_path.rsplit("/", 1)[-1]
-        path = os.path.join(UPLOAD_DIR, fname)
+        path = os.path.join(AVATAR_DIR, fname)
         try:
             os.remove(path)
         except OSError:
+            pass
+
+
+def _sweep_avatars(max_age: int = AVATAR_MAX_AGE):
+    """Borra fotos de perfil con más de max_age segundos que no use ningún
+    jugador de una sala activa (fotos subidas y nunca usadas, salas cerradas
+    sin terminar, reinicios del servicio...)."""
+    in_use = set()
+    for r in ROOMS.values():
+        if r.state != "ended":
+            in_use.update(p.avatar for p in r.players.values())
+    now = time.time()
+    try:
+        names = os.listdir(AVATAR_DIR)
+    except OSError:
+        return
+    for fname in names:
+        if fname.startswith("."):
+            continue
+        if "/static/uploads/avatars/" + fname in in_use:
+            continue
+        path = os.path.join(AVATAR_DIR, fname)
+        try:
+            if now - os.path.getmtime(path) >= max_age:
+                os.remove(path)
+        except OSError:
+            pass
+
+
+async def _avatar_sweeper():
+    while True:
+        await asyncio.sleep(600)
+        try:
+            await asyncio.to_thread(_sweep_avatars)
+        except Exception:
             pass
 
 
@@ -1067,7 +1137,14 @@ def get_user(username: str):
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
-    yield
+    # Las salas viven en memoria: tras un reinicio no queda ninguna partida,
+    # así que cualquier foto de perfil que haya en disco es huérfana.
+    _sweep_avatars(max_age=0)
+    sweeper = asyncio.create_task(_avatar_sweeper())
+    try:
+        yield
+    finally:
+        sweeper.cancel()
 
 
 app = FastAPI(title="Quizly", lifespan=lifespan)
@@ -1149,7 +1226,7 @@ async def service_worker():
     # IMPORTANTE: el SW NO debe cachear HTML/dinámico (home, login, admin...),
     # porque serviría sesión y tema obsoletos. Solo assets estáticos versionados.
     js = """
-const C='quizly-v2';
+const C='quizly-v3';
 self.addEventListener('install',e=>{self.skipWaiting();});
 self.addEventListener('activate',e=>{e.waitUntil(
   caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C).map(k=>caches.delete(k)))).then(()=>self.clients.claim())
@@ -1244,7 +1321,8 @@ async def admin_page(request: Request, quizly_session: Optional[str] = Cookie(de
     folders = sorted(set(q["folder"] for q in quiz_list))
     return templates.TemplateResponse("admin.html", {"request": request, "user": user, "role": role,
                                                      "quizzes": quiz_list, "folders": folders,
-                                                     "ai_on": bool(ANTHROPIC_KEY)})
+                                                     "ai_on": bool(ANTHROPIC_KEY),
+                                                     "answer_extra": ANSWER_TIME_EXTRA})
 
 
 # ---- CRUD quizzes ----------------------------------------------------------
@@ -1674,8 +1752,8 @@ async def upload_avatar(request: Request, file: UploadFile = File(...)):
     if not cleaned:
         return JSONResponse({"ok": False, "error": "El contenido no es una imagen válida."}, status_code=400)
     name = secrets.token_hex(10) + "." + ext
-    url = "/static/uploads/" + name
-    with open(os.path.join(UPLOAD_DIR, name), "wb") as f:
+    url = "/static/uploads/avatars/" + name
+    with open(os.path.join(AVATAR_DIR, name), "wb") as f:
         f.write(cleaned)
     # Liga URL -> IP de subida. cleanup_uploaded_avatars usa esto para
     # distinguir ficheros subidos legítimamente de paths arbitrarios
@@ -2490,7 +2568,7 @@ async def ws_host(ws: WebSocket, code: str):
         if room.state == "question" and last.get("question"):
             hq = dict(last["question"])
             q = room.current_question
-            hq["time"] = max(1, int(q.get("time", 20)) - int(time.time() - room.q_started_at)) if q else hq.get("time", 1)
+            hq["time"] = max(1, question_time_limit(q) - int(time.time() - room.q_started_at)) if q else hq.get("time", 1)
             hq["players_total"] = len(room.players)
             await ws.send_json(hq)
             await ws.send_json({"type": "progress",
@@ -2670,7 +2748,7 @@ async def ws_play(ws: WebSocket, code: str):
             q = room.current_question
             pq = player_question_payload(room, q)
             elapsed = time.time() - room.q_started_at
-            pq["time"] = max(1, int(q.get("time", 20)) - int(elapsed))
+            pq["time"] = max(1, question_time_limit(q) - int(elapsed))
             await _safe_send(player, pq)
 
     try:

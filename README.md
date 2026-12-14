@@ -117,6 +117,12 @@ uvicorn app:app --host 0.0.0.0 --port 9091
 | `MYSQL_ROOT_PASSWORD`| Contraseña de root (solo la usa el contenedor de la BD). |
 | `ANTHROPIC_API_KEY`  | *(Opcional)* activa la generación de quizzes con IA.     |
 | `QUIZLY_AI_MODEL`    | Modelo de IA a usar (por defecto `claude-sonnet-4-6`).   |
+| `QUIZLY_ANSWER_EXTRA`| Segundos extra por pregunta (por defecto `10`, `0` = sin margen). |
+
+> Las preguntas se pueden **corregir mientras el tiempo sigue corriendo**: al
+> reenviar, el servidor revierte la puntuación y el desglose de la respuesta
+> anterior. La pregunta no se cierra hasta que termina el temporizador (o el
+> profesor pulsa «Revelar ya»).
 
 > Ningún secreto se versiona: `.env` está en `.gitignore`. Parte siempre de `.env.example`.
 

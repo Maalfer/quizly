@@ -7,10 +7,51 @@
   // (el mismo formato que devuelve /upload/avatar). Cualquier otra cosa
   // (URL externa, data:, etc.) se trata como emoji para no cargar recursos
   // de terceros ni poder romper el atributo src.
-  Q.isImg = a => typeof a==='string' && /^\/static\/uploads\/[0-9a-f]{20}\.(png|jpg|webp|gif)$/.test(a);
+  Q.isImg = a => typeof a==='string' && /^\/static\/uploads\/(avatars\/)?[0-9a-f]{20}\.(png|jpg|webp|gif)$/.test(a);
   Q.avatarHtml = (a, cls='') => Q.isImg(a)
-    ? '<img class="av-img '+cls+'" src="'+Q.esc(a)+'" alt="">'
-    : '<span class="av-emoji '+cls+'">'+Q.esc(a||'🦊')+'</span>';
+    ? '<img class="av-img av-zoom '+cls+'" src="'+Q.esc(a)+'" alt="Foto del alumno" title="Clic para ver en grande">'
+    : '<span class="av-emoji av-zoom '+cls+'" title="Clic para ver en grande">'+Q.esc(a||'🦊')+'</span>';
+
+  // --- Modal de previsualización: clic en el avatar de un alumno (foto o
+  // emoji) lo muestra en grande. Delegado en document para pillar también los
+  // avatares que host.html inserta dinámicamente (lobby, podio, marcador...).
+  // Se excluye el selector de avatares del join y la previsualización, donde
+  // el clic ya tiene su propia función (elegir avatar). ---
+  function avModal(){
+    let m = document.getElementById('avModal');
+    if (m) return m;
+    m = document.createElement('div');
+    m.id = 'avModal';
+    m.innerHTML = '<span class="av-modal-close" aria-label="Cerrar">&times;</span><div class="av-modal-body"></div>';
+    m.addEventListener('click', e => {
+      if (e.target === m || e.target.classList.contains('av-modal-close')) closeAvModal();
+    });
+    document.body.appendChild(m);
+    return m;
+  }
+  function closeAvModal(){ const m = document.getElementById('avModal'); if (m) m.classList.remove('show'); }
+  document.addEventListener('click', e => {
+    const av = e.target.closest && e.target.closest('img.av-img, span.av-emoji');
+    if (!av) return;
+    // El selector de avatar del join y su preview no abren el modal.
+    if (av.closest('.avatars, .av, #avPreview')) return;
+    const m = avModal();
+    const body = m.querySelector('.av-modal-body');
+    body.textContent = '';
+    if (av.tagName === 'IMG') {
+      const im = document.createElement('img');
+      im.src = av.currentSrc || av.src;
+      im.alt = 'Foto del alumno';
+      body.appendChild(im);
+    } else {
+      const em = document.createElement('span');
+      em.className = 'av-modal-emoji';
+      em.textContent = av.textContent;
+      body.appendChild(em);
+    }
+    m.classList.add('show');
+  });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') closeAvModal(); });
 
   // --- Símbolos de opción: hasta 8 (MAX_Q_OPTIONS). Antes solo había 4 y la 5ª
   // opción salía como "undefined" y sin color. Q.sym(i) nunca devuelve undefined. ---

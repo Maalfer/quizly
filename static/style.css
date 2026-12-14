@@ -314,10 +314,22 @@ strong{color:#fff}
 *::-webkit-scrollbar-thumb:hover{background:var(--slate)}
 
 /* ===== Avatares con foto ===== */
-.av-img{width:1.6em;height:1.6em;border-radius:50%;object-fit:cover;vertical-align:middle;display:inline-block;border:2px solid var(--border)}
+.av-img{width:1.6em;height:1.6em;border-radius:50%;object-fit:cover;vertical-align:middle;display:inline-block;border:2px solid var(--border);cursor:zoom-in}
 .chip .av-img{width:26px;height:26px}
 .lb .av-img,.pod .av-img{width:42px;height:42px}
 #meAv .av-img,.meav .av-img{width:90px;height:90px;border-width:3px}
+
+/* Cursor de ampliación + realce al pasar sobre cualquier avatar (foto o emoji) */
+.av-zoom{cursor:zoom-in;transition:transform .12s ease,filter .12s ease}
+.av-zoom:hover{transform:scale(1.12);filter:brightness(1.12)}
+
+/* ===== Modal de previsualización de avatar de alumno ===== */
+#avModal{position:fixed;inset:0;background:rgba(0,0,0,.85);display:none;align-items:center;justify-content:center;z-index:9999;cursor:zoom-out;padding:4vh 4vw}
+#avModal.show{display:flex}
+#avModal .av-modal-body{display:flex;align-items:center;justify-content:center}
+#avModal .av-modal-body img{max-width:90vw;max-height:90vh;border-radius:14px;box-shadow:0 10px 40px rgba(0,0,0,.6);cursor:default}
+#avModal .av-modal-emoji{font-size:clamp(6rem,30vmin,18rem);line-height:1;cursor:default;filter:drop-shadow(0 10px 40px rgba(0,0,0,.6))}
+#avModal .av-modal-close{position:absolute;top:18px;right:28px;color:#fff;font-size:2.4rem;line-height:1;cursor:pointer;user-select:none}
 
 /* ===== Tipos de pregunta (jugador) ===== */
 .tf{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:18px}

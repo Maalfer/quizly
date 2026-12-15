@@ -264,30 +264,46 @@ def rate_ok(key: str, limit: int, window: float) -> bool:
     return True
 
 
+_TRUSTED_PROXY_PEERS = {"127.0.0.1", "::1", "localhost", "testclient"}
+
+
+def _peer_ip(peer: str | None) -> str:
+    return (peer or "").strip()
+
+
 def client_ip(request: Request) -> str:
-    """IP real del visitante para rate limiting. NUNCA confiar en X-Forwarded-For
-    a secas: es la propia cabecera que el cliente controla y basta con rotarla
-    en cada petición para que rate_ok() indexe un contador distinto cada vez.
-    CF-Connecting-IP la fija Cloudflare en su borde (la app está detrás de
-    Cloudflare) y sobrescribe cualquier valor que el cliente intente enviar
-    con ese mismo nombre -- no es falsificable. X-Real-IP (definida por nginx
-    a partir de $remote_addr) queda como respaldo si algún día no hay CDN
-    delante."""
-    return (request.headers.get("cf-connecting-ip", "").strip()
-            or request.headers.get("x-real-ip", "").strip()
-            or (request.client.host if request.client else "?"))
+    """IP real del visitante para rate limiting.
+
+    La app escucha detrás de nginx local. Nginx fija X-Real-IP a $remote_addr
+    (y, con el módulo real_ip configurado para los rangos de Cloudflare,
+    $remote_addr ya es la IP real del cliente cuando el tráfico llega por
+    Cloudflare). Por eso SOLO confiamos en cabeceras de forwarding cuando la
+    conexión directa viene de un proxy local de confianza.
+
+    Nunca se confía en CF-Connecting-IP/X-Forwarded-For enviados por un cliente
+    que conecta directamente al origin: serían falsificables y permitirían
+    evadir el rate limit rotando la cabecera.
+    """
+    peer = _peer_ip(request.client.host if request.client else None)
+    if peer in _TRUSTED_PROXY_PEERS:
+        x_real = (request.headers.get("x-real-ip", "") or "").strip()
+        if x_real:
+            return x_real
+        # Sin X-Real-IP (p. ej. acceso local directo al upstream), usar el par.
+        return peer or "?"
+    # Acceso directo (sin proxy de confianza): la IP del socket es la única fiable.
+    return peer or "?"
 
 
 def client_ip_from_ws(ws: WebSocket) -> str:
-    """Equivalente a client_ip() para WebSockets: CF-Connecting-IP > X-Real-IP
-    > ws.client.host. Misma política anti-spoofing."""
-    return (ws.headers.get("cf-connecting-ip", "").strip()
-            or ws.headers.get("x-real-ip", "").strip()
-            or (ws.client.host if ws.client else "?"))
-
-
-_HOST_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*"
-                      r"(:\d{1,5})?$", re.IGNORECASE)
+    """Equivalente a client_ip() para WebSockets. Misma política anti-spoofing: solo confía en X-Real-IP si el peer directo es un proxy local."""
+    peer = _peer_ip(ws.client.host if ws.client else None)
+    if peer in _TRUSTED_PROXY_PEERS:
+        x_real = (ws.headers.get("x-real-ip", "") or "").strip()
+        if x_real:
+            return x_real
+        return peer or "?"
+    return peer or "?"
 
 
 def _host_ok(host: str) -> bool:

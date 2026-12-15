@@ -1749,7 +1749,10 @@ def _sanitize_image(raw: bytes, ext: str) -> Optional[bytes]:
 
 @app.post("/upload/avatar")
 async def upload_avatar(request: Request, file: UploadFile = File(...)):
-    if not rate_ok("up:" + client_ip(request), 60, 60):
+    # Endpoint público por diseño (jugadores anónimos en /join). El rate limit
+    # por IP real mitiga abuso de almacenamiento/hosting; no exigir auth rompería
+    # el flujo de entrada a sala.
+    if not rate_ok("up:" + client_ip(request), 10, 60):
         return JSONResponse({"ok": False, "error": "Demasiadas subidas."}, status_code=429)
     ct = file.content_type or ""
     if not ct.startswith("image/"):
